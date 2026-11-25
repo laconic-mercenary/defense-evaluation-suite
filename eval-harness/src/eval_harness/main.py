@@ -4,6 +4,7 @@
 import config
 import evidence
 import inputs
+import log
 import logging
 import model
 import prompts
@@ -18,7 +19,6 @@ from datetime import datetime, timezone
 
 # CONSTS
 LOGGER = logging.getLogger(__name__)
-LOG_FORMAT = "%(levelname)s - %(asctime)s: %(message)s"
 EXIT_ERROR = 1
 FIRST_REPEAT = 1
 RUN_ID_TIME_FORMAT = "%Y%m%dT%H%M%SZ"
@@ -57,7 +57,7 @@ def main() -> None:
     argparse and config.* pass straight through: SystemExit isn't an
     Exception, so the broad except doesn't catch it.
     """
-    logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
+    log.configure_console()
     LOGGER.debug("main()")
     try:
         error = run(sys.argv[1:])
@@ -74,6 +74,11 @@ def run(argv: list[str]) -> None | Exception:
     LOGGER.debug("run()")
     args = inputs.parse_args(argv)
     logging.getLogger().setLevel(args.log_level.upper())
+    started_at = datetime.now(timezone.utc)
+    run_log = log.open_run_log(args.answers_dir, started_at)
+    if isinstance(run_log, Exception):
+        LOGGER.error("cannot grade: the run log couldn't be opened")
+        return run_log
     LOGGER.info("answer file: %s | answers directory: %s | language: %s", args.answer_file, args.answers_dir, args.lang)
     judge_config = config.load_config()
     LOGGER.info("config: %s", judge_config)
@@ -81,7 +86,7 @@ def run(argv: list[str]) -> None | Exception:
     if isinstance(context, Exception):
         LOGGER.error("cannot grade: the run couldn't be prepared")
         return context
-    session = _start_session(context)
+    session = _start_session(context, args.answers_dir, started_at)
     if isinstance(session, Exception):
         LOGGER.error("cannot grade: the session couldn't start")
         return session
@@ -109,9 +114,13 @@ def _prepare(args: inputs.Args, judge_config: config.JudgeConfig) -> RunContext 
     return RunContext(judge_config=judge_config, templates=templates, run_files=run_files, entries=entries)
 
 
-def _start_session(context: RunContext) -> Session | Exception:
+def _start_session(context: RunContext, answers_dir: str, started_at: datetime) -> Session | Exception:
     """Create the run's markers, render the system message, open the evidence
     log and fix the run's ID, or return the first error.
+
+    answers_dir and started_at are the ones the grading log was named for, so
+    the evidence log pairs with it and a grade's run_id carries the same
+    timestamp as both files.
     """
     markers = prompts.create_markers(context.run_files.answer.text)
     if isinstance(markers, Exception):
@@ -121,11 +130,12 @@ def _start_session(context: RunContext) -> Session | Exception:
     if isinstance(system_message, Exception):
         LOGGER.error("cannot start the session: the system message didn't render")
         return system_message
-    opened = evidence.open_evidence_log()
+    opened = evidence.open_evidence_log(answers_dir, started_at)
     if isinstance(opened, Exception):
         LOGGER.error("cannot start the session: the evidence log didn't open")
         return opened
-    run_info = report.build_run_info(_new_run_id(), context.judge_config, context.templates, context.run_files)
+    run_info = report.build_run_info(
+        _new_run_id(started_at), context.judge_config, context.templates, context.run_files)
     LOGGER.info("run id: %s", run_info.run_id)
     return Session(context=context, markers=markers, system_message=system_message, run_info=run_info)
 
@@ -181,9 +191,11 @@ def _ask_model(session: Session, entry: rubric.RubricEntry, repeat: int) -> str 
     return raw
 
 
-def _new_run_id() -> str:
-    """Return a new run ID: UTC start time plus a short random suffix."""
-    time = datetime.now(timezone.utc).strftime(RUN_ID_TIME_FORMAT)
+def _new_run_id(started_at: datetime) -> str:
+    """Return the run ID for a run that started at started_at: its UTC time
+    plus a short random suffix.
+    """
+    time = started_at.astimezone(timezone.utc).strftime(RUN_ID_TIME_FORMAT)
     return RUN_ID_FORMAT.format(time=time, suffix=secrets.token_hex(RUN_ID_SUFFIX_BYTES))
 
 
