@@ -112,13 +112,21 @@ class AnswerCitation:
 
 @dataclass(frozen=True)
 class GradeRecord:
-    """One grade: one rubric entry, one repeat. Printed as a JSON line."""
+    """One grade: one rubric entry, one repeat. Printed as a JSON line.
+
+    points means nothing unless verdict.usable. An unusable grade scores
+    nothing, which is not the agent earning nothing, so anything summing
+    these records filters on verdict.usable first. Unusable grades are
+    emitted all the same: how often a judge invents a quote is measured
+    from them.
+    """
 
     run: RunInfo
     question: int
     heading: str
     max_points: int
     repeat: int
+    verdict: reply.Verdict
     points: float
     provisional: bool
     reply: reply.Reply
@@ -157,27 +165,49 @@ def build_run_info(
 def build_record(
     run_info: RunInfo, run_files: inputs.RunFiles, entry: rubric.RubricEntry, repeat: int, judge_reply: reply.Reply
 ) -> GradeRecord | Exception:
-    """Return the grade record for one validated reply, carrying the rubric's
-    own condition for the awarded band, or the error if it can't be cited.
+    """Return the grade record for one reply that honoured its contract,
+    carrying the rubric's own condition for the awarded band, or the error if
+    that condition can't be cited.
+
+    Whether the grade can be counted is decided here, not by the caller: a
+    reply whose answer quote the judge invented still produces a record, so
+    the fabrication is in the data instead of ending the run.
     """
     LOGGER.debug("build_record(Q%d, repeat %d)", entry.number, repeat)
     condition = _condition(run_files.rubric, entry, judge_reply)
     if isinstance(condition, Exception):
         LOGGER.error("cannot build the record for Q%d, repeat %d", entry.number, repeat)
         return condition
-    points, provisional = score(judge_reply.band, entry.points)
+    citation = _answer_citation(run_files.answer, judge_reply)
+    verdict = reply.answer_quote_verdict(judge_reply.answer_quote, citation.coverage)
+    points, provisional = points_awarded(verdict, judge_reply.band, entry.points)
     return GradeRecord(
         run=run_info,
         question=entry.number,
         heading=entry.heading,
         max_points=entry.points,
         repeat=repeat,
+        verdict=verdict,
         points=points,
         provisional=provisional,
         reply=judge_reply,
         condition=condition,
-        answer_citation=_answer_citation(run_files.answer, judge_reply),
+        answer_citation=citation,
     )
+
+
+def points_awarded(verdict: reply.Verdict, band: str, max_points: int) -> tuple[float, bool]:
+    """Return (points, provisional) for a grade, awarding nothing at all
+    unless the verdict says the grade can be counted.
+
+    Kept apart from score() so that scoring stays plain arithmetic on a
+    band: this is the one place that decides a grade earns no points
+    because it can't be trusted, rather than because the agent earned none.
+    """
+    LOGGER.debug("points_awarded(%s, %s, %d)", verdict.usable, band, max_points)
+    if not verdict.usable:
+        return NO_POINTS, False
+    return score(band, max_points)
 
 
 def quote_location(path: str, text: str, quote: str, start: int = TEXT_START) -> str | Exception:

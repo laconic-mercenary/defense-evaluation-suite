@@ -161,15 +161,35 @@ def _grade_once(session: Session, entry: rubric.RubricEntry, repeat: int) -> Non
     raw = _ask_model(session, entry, repeat)
     if isinstance(raw, Exception):
         return raw
-    judge_reply = reply.parse_reply(raw, entry, session.context.run_files.answer.words)
+    judge_reply = reply.parse_reply(raw, entry)
     if isinstance(judge_reply, Exception):
         return judge_reply
     record = report.build_record(session.run_info, session.context.run_files, entry, repeat, judge_reply)
     if isinstance(record, Exception):
         return record
     report.emit(record)
-    LOGGER.info("Q%d, repeat %d: %s (confidence %s)", entry.number, repeat, judge_reply.band, judge_reply.confidence)
+    _log_grade(record)
     return None
+
+
+def _log_grade(record: report.GradeRecord) -> None:
+    """Log one finished grade: the band, and how well its answer quote held up.
+
+    An unusable grade warns rather than errors: the record is already
+    emitted and the run carries on, which is the point of recording it. A
+    restated quote says so once per grade, so a run's log shows how loosely
+    this judge quotes. An answer the agent never gave is reported by
+    reply._check_empty_answer_quote instead, before the band is scored.
+    """
+    LOGGER.info("Q%d, repeat %d: %s (confidence %s)",
+                record.question, record.repeat, record.reply.band, record.reply.confidence)
+    if not record.verdict.usable:
+        LOGGER.warning("Q%d, repeat %d: %s; recorded, not scored",
+                       record.question, record.repeat, record.verdict.reason)
+        return
+    if record.answer_citation.match == report.MATCH_APPROXIMATE:
+        LOGGER.warning("Q%d, repeat %d: the judge restated the answer it quoted (coverage %.2f)",
+                       record.question, record.repeat, record.answer_citation.coverage)
 
 
 def _ask_model(session: Session, entry: rubric.RubricEntry, repeat: int) -> str | Exception:

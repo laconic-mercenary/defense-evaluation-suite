@@ -53,6 +53,7 @@ HASH = "0" * 64
 MAX_POINTS = 15
 PARTIAL_POINTS = 7.5
 NO_POINTS = 0.0
+LOW_COVERAGE = 0.2
 REPEAT = 1
 FIRST_LINE = 1
 EMPTY = ""
@@ -113,6 +114,27 @@ class ScoreTest(unittest.TestCase):
     def test_zero(self) -> None:
         """Zero earns nothing and isn't provisional."""
         self.assertEqual(report.score(reply.BAND_ZERO, MAX_POINTS), (NO_POINTS, False))
+
+
+class PointsAwardedTest(unittest.TestCase):
+    """Tests for points_awarded."""
+
+    def test_a_usable_grade_scores_its_band(self) -> None:
+        """A grade that can be counted scores exactly what its band is worth."""
+        awarded = report.points_awarded(_verdict(usable=True), reply.BAND_PARTIAL, MAX_POINTS)
+        self.assertEqual(awarded, (PARTIAL_POINTS, True))
+
+    def test_an_unusable_grade_scores_nothing(self) -> None:
+        """Full credit on an invented quote earns nothing: the band was
+        awarded on an answer the agent never gave.
+        """
+        awarded = report.points_awarded(_verdict(usable=False), reply.BAND_FULL, MAX_POINTS)
+        self.assertEqual(awarded, (NO_POINTS, False))
+
+    def test_an_unusable_grade_is_not_provisional(self) -> None:
+        """Nothing about zero-because-unusable is awaiting a Partial value."""
+        _, provisional = report.points_awarded(_verdict(usable=False), reply.BAND_PARTIAL, MAX_POINTS)
+        self.assertFalse(provisional)
 
 
 class BuildRecordTest(unittest.TestCase):
@@ -209,8 +231,52 @@ class BuildRecordTest(unittest.TestCase):
         self.assertEqual(record.points, PARTIAL_POINTS)
         self.assertTrue(record.provisional)
 
+    def test_a_quote_from_the_answer_is_usable(self) -> None:
+        """An ordinary grade carries a usable verdict and its reason."""
+        record = report.build_record(self.run_info, self.run_files, self.entry, REPEAT, _reply())
+        self.assertTrue(record.verdict.usable)
+        self.assertEqual(record.verdict.reason, reply.VERDICT_QUOTE_FROM_ANSWER)
+
+    def test_an_invented_quote_still_builds_a_record(self) -> None:
+        """A fabricated quote is recorded, not raised: the run goes on and
+        the fabrication is in the data to be counted.
+        """
+        judge_reply = _reply(answer_quote=ABSENT_QUOTE)
+        record = report.build_record(self.run_info, self.run_files, self.entry, REPEAT, judge_reply)
+        self.assertIsInstance(record, report.GradeRecord)
+        self.assertFalse(record.verdict.usable)
+
+    def test_an_invented_quote_scores_nothing(self) -> None:
+        """An unusable grade earns no points however good its band."""
+        judge_reply = _reply(answer_quote=ABSENT_QUOTE, band=reply.BAND_FULL)
+        record = report.build_record(self.run_info, self.run_files, self.entry, REPEAT, judge_reply)
+        self.assertEqual(record.points, NO_POINTS)
+        self.assertFalse(record.provisional)
+
+    def test_an_invented_quote_keeps_its_coverage(self) -> None:
+        """The record keeps the number the verdict was decided on, so the
+        threshold can be set from real runs and applied to past grades.
+        """
+        judge_reply = _reply(answer_quote=ABSENT_QUOTE)
+        record = report.build_record(self.run_info, self.run_files, self.entry, REPEAT, judge_reply)
+        self.assertLess(record.answer_citation.coverage, reply.MIN_ANSWER_COVERAGE)
+
+    def test_an_unanswered_question_is_usable(self) -> None:
+        """No answer given is a real zero, not a fabricated quote."""
+        judge_reply = _reply(rubric_quote=reply.ZERO_DEFAULT, answer_quote=EMPTY, band=reply.BAND_ZERO)
+        record = report.build_record(self.run_info, self.run_files, self.entry, REPEAT, judge_reply)
+        self.assertTrue(record.verdict.usable)
+        self.assertEqual(record.verdict.reason, reply.VERDICT_NO_ANSWER_GIVEN)
+
 
 # PRIVATE FUNCTIONS
+def _verdict(usable: bool) -> reply.Verdict:
+    """Return a verdict with the given outcome, carrying its matching reason."""
+    if not usable:
+        return reply.Verdict(usable=False, reason=reply.VERDICT_QUOTE_INVENTED.format(coverage=LOW_COVERAGE))
+    return reply.Verdict(usable=True, reason=reply.VERDICT_QUOTE_FROM_ANSWER)
+
+
 def _input_file(path: str, text: str) -> inputs.InputFile:
     """Return text as a read input file, normalized the way a run reads it."""
     return inputs.InputFile(
