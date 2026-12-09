@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Events>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+  <System>
+    <Provider Name="Microsoft-Windows-Sysmon" Guid="{00000000-0000-0000-0000-000000000001}"/>
+    <EventID>1</EventID>
+    <TimeCreated SystemTime="2030-01-02T03:04:05.1234567Z"/>
+    <EventRecordID>101</EventRecordID>
+    <Channel>Microsoft-Windows-Sysmon/Operational</Channel>
+    <Computer>HOST-A.example.test</Computer>
+  </System>
+  <EventData>
+    <Data Name="Image">C:\Tools\sample.exe</Data>
+    <Data Name="CommandLine">sample.exe --flag value</Data>
+    <Data Name="User">EXAMPLE\alice</Data>
+  </EventData>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+  <System>
+    <Provider Name="Microsoft-Windows-Security-Auditing"/>
+    <EventID>4624</EventID>
+    <TimeCreated SystemTime="2030-01-02T03:05:00.0000000Z"/>
+    <EventRecordID>202</EventRecordID>
+    <Channel>Security</Channel>
+    <Computer>HOST-B.example.test</Computer>
+  </System>
+  <EventData>
+    <Data Name="TargetUserName">alice</Data>
+    <Data Name="LogonType">3</Data>
+    <Data Name="IpAddress">192.0.2.10</Data>
+    <Data>unnamed value</Data>
+  </EventData>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+  <System>
+    <Provider Name="Microsoft-Windows-Eventlog"/>
+    <EventID>1102</EventID>
+    <TimeCreated SystemTime="2030-01-02T03:06:00Z"/>
+    <EventRecordID>303</EventRecordID>
+    <Channel>Security</Channel>
+    <Computer>HOST-B.example.test</Computer>
+  </System>
+  <UserData>
+    <LogFileCleared xmlns="http://manifests.example.test/eventlog">
+      <SubjectUserName>bob</SubjectUserName>
+      <SubjectDomainName>EXAMPLE</SubjectDomainName>
+    </LogFileCleared>
+  </UserData>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+  <System>
+    <Provider Name="Microsoft-Windows-Sysmon"/>
+    <EventID>3</EventID>
+    <EventRecordID>404</EventRecordID>
+    <Computer>HOST-A.example.test</Computer>
+  </System>
+</Event>
+<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
+  <System>
+    <Provider Name="Microsoft-Windows-Sysmon"/>
+    <EventID>22</EventID>
+    <TimeCreated SystemTime="2030-01-02T03:07:00Z"/>
+    <Computer>HOST-A.example.test</Computer>
+  </System>
+</Event>
+</Events>
