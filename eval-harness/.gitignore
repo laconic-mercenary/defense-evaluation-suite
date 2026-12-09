@@ -14,5 +14,6 @@ venv/
 build/
 dist/
 
-# Judge evidence log: holds answer keys. Never commit.
+# Superseded by runs/ above, which is where a grading run now writes. Kept
+# so logs from before that change stay ignored.
 logs/

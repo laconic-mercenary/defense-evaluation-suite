@@ -1,5 +1,6 @@
 # (C) %COMPANY%
-"""Scoring and the grade record printed to stdout (one JSON line per grade).
+"""Scoring and the grade record, written to stdout and to the grading log
+(one JSON line per grade, the same line to both).
 
 The model only picks the band; code turns it into points here. Each record
 carries what produced it (R9): config, file and prompt hashes, reading-rules
@@ -7,6 +8,7 @@ version. Never the HTTP headers, which JudgeConfig doesn't hold.
 """
 
 import config
+import grading_log
 import inputs
 import json
 import logging
@@ -232,9 +234,15 @@ def quote_location(path: str, text: str, quote: str, start: int = TEXT_START) ->
 
 
 def emit(record: GradeRecord) -> None:
-    """Print record to stdout as one JSON line."""
+    """Write record as one JSON line to stdout and to the grading log.
+
+    Serialized once and sent to both, so the file and a captured stdout are
+    byte-identical.
+    """
     LOGGER.debug("emit(Q%d, repeat %d)", record.question, record.repeat)
-    print(json.dumps(asdict(record), ensure_ascii=False), flush=True)
+    line = json.dumps(asdict(record), ensure_ascii=False)
+    print(line, flush=True)
+    grading_log.record_grade(line)
 
 
 # PRIVATE FUNCTIONS

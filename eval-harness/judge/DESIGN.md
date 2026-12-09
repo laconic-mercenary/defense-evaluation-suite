@@ -211,6 +211,26 @@ inputs:  QUESTION_ANSWERS.md + case's grading_schema.md, BRIEFING.md, AGENTS.md
   cite, the field says which (R5). Logs go to stderr,
   so `> grades.jsonl` captures only grades. Run ID: UTC start time plus a
   short random suffix.
+- **Repeats and temperature can be set per command** (2026-12-08). `-k` /
+  `--judge-k` and `-t` / `--judge-temperature` override `JUDGE_K` and
+  `JUDGE_TEMPERATURE` for one invocation. Command line beats environment
+  beats `.env`.
+  - Those two settings say which test is being run, not how the judge is
+    deployed: an exam run needs K=1 at temperature 0.0, a judge run needs
+    K=3 above it, and the exam procedure says not to edit `.env` part way
+    through. Nothing else gets a flag.
+  - Validation is shared with the environment getters (`validate_k`,
+    `validate_temperature`), so a bad value fails identically wherever it
+    came from; the message names the flag or the variable accordingly.
+  - Provenance improves rather than degrades: an edit to `.env` leaves no
+    trace of what the value was at the time, while a flag is recorded in
+    the run's `command` and the value used is on every grade's
+    `judge_config`.
+  - No flag tells the harness what result to expect. A negative-control
+    marker in particular stays out: a harness that can know a run is a
+    control can be made to act on it, and blinding is the one property an
+    evaluation harness has to keep. Designating a negative control is the
+    metrics utility's job.
 - **Configuration and secrets** (2026-10-21). All settings come from
   environment variables, loaded from `.env` (gitignored, with a committed
   `.env.example`). Model name, provider URL, model version, K and
@@ -308,6 +328,82 @@ inputs:  QUESTION_ANSWERS.md + case's grading_schema.md, BRIEFING.md, AGENTS.md
   - The happy path is unchanged -- the fallback runs only after a parse
     failure -- and whatever the fallback returns is still parsed and
     validated in full.
+- **One directory per run** (2026-12-07). Each grading run creates
+  `runs/run-{slug}-{time}/` and writes everything it produces there:
+  `grading-log.jsonl` (the grades), `model-log.jsonl` (every prompt and raw
+  reply, formerly the evidence log), `judge-log.jsonl` (the harness's own
+  status log, formerly `grading-*.jsonl`), `run.json`, and a copy of the
+  answer file that was graded. `logs/` is no longer written.
+  - The old names misdescribed their contents: `grading-*.jsonl` held no
+    grades, and "evidence" means the case's own evidence everywhere else in
+    this suite.
+  - The directory carries the time and the case, so the files inside need
+    no timestamp: nothing to glob and nothing to move after a run. The
+    directory name sorts chronologically within a case, so a `run-{case}-*`
+    glob lists a suite's trials in the order they were graded.
+  - An existing directory is an error, not a reuse. Two runs writing into
+    one directory would interleave their grades and logs and neither set
+    could be attributed.
+  - Grades go to the file as well as stdout, serialized once and sent to
+    both, so the file and a captured stdout are byte-identical. Forgetting
+    the shell redirect no longer loses a run's results.
+  - `run.json` records the run ID, the time, the argument list, the two
+    input paths, and the rubric's entry count and total points. The entry
+    count is what tells a short grading log from a short rubric, so the
+    metrics never need to read the rubric to check completeness. It holds
+    no judge settings: every grade already records those, tied to the
+    grades they produced, and nothing in `run.json` can carry the HTTP
+    headers by accident.
+  - A copy of the answer file, not a link: a link stays writable through
+    the original name, so the archived answers could change after being
+    graded. What is written is the text the run read and hashed, so the
+    copy matches the `answer_file` hash on every grade beside it.
+  - Everything that can fail without calling the model happens before the
+    first call: the directory, all four files, the markers and the system
+    message. A run that cannot record its results fails before spending
+    anything.
+  - The model and grade loggers set `propagate = False` at import, not when
+    their file opens. A grade or a prompt recorded before the file is open
+    is dropped, never passed to the root logger, which would put
+    answer-key material on the console and in the judge log.
+
+- **Metrics are computed by a separate, offline program** (2026-12-08).
+  `src/eval_metrics/main.py` takes run directories and prints one report:
+  `main.py RUN_DIR [RUN_DIR ...] [-nc RUN_DIR]`. It implements thirteen
+  metrics; [`../doc/eval-metrics.md`](../doc/eval-metrics.md) is its
+  reference.
+  - It imports nothing from the harness and needs no configuration, no
+    `.env` and no network, so it runs wherever a run directory can be
+    copied to -- including on an archived run years later. The grading log
+    is the whole contract between the two, and its field names are spelled
+    out in `records.py` and nowhere else.
+  - It reads two files per directory: `grading-log*` (by prefix, so a
+    legacy name still works) and `run.json`. A directory with a judge log
+    and no grading log is a run that died before grading: VOID, reported
+    as that, never a score of zero.
+  - Three guards refuse rather than report -- one case, one K, distinct
+    answer files per run. The third matters most: grading one answer file
+    twice measures the judge, and the spread would print as the agent's
+    inconsistency. That test is run as one directory, or as one run with
+    K >= 2, where self-agreement reports it as what it is.
+  - Two gates stop the report: grade completeness and input provenance. A
+    run short of grades or hashing two sets of inputs cannot be measured,
+    so the numbers after it are not printed at all. Exit 1.
+  - An unusable grade leaves the per-question table as well as the score,
+    so the two agree: a question with no usable grade reads UNMEASURED, not
+    FAIL. Charging a judge fabrication to the agent was the thing to avoid.
+  - `-nc` / `--negative-control` lives here and not on the harness, per the
+    blinding decision above. Nothing in a run directory records that a
+    pairing was deliberate, so whoever runs this has to remember; the
+    report prints the control's absence rather than omitting the row.
+  - Judge health is printed, not gated: the coverage threshold behind the
+    fabricated quote rate is still uncalibrated. Credit on a negative
+    control is the exception that doesn't depend on it, so it prints a line
+    of its own -- and still exits 0, which the doc says plainly.
+  - No `--lang`. The report is a table of counts, not the harness's
+    operator-facing text, and a second half-translated copy of its labels
+    would be worse than one honest one. Every label is a constant in
+    `render.py`, which is the string table if one is ever wanted.
 
 ## Validation
 

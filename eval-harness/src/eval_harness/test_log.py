@@ -4,9 +4,10 @@
 import json
 import log
 import logging
+import tempfile
 import unittest
 
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 # CONSTS
@@ -14,10 +15,6 @@ LOGGER_NAME = "test_logger"
 MESSAGE = "input file %s sha256=%s"
 MESSAGE_ARGS = ("/cases/foo/QUESTION_ANSWERS.md", "abc123")
 MESSAGE_RENDERED = "input file /cases/foo/QUESTION_ANSWERS.md sha256=abc123"
-STARTED_AT = datetime(2026, 11, 25, 4, 12, 33, tzinfo=timezone.utc)
-ANSWERS_DIR = "/home/x/forensic-agent-answers/case-insider-dns-tunnel-exfil"
-SLUG = "case-insider-dns-tunnel-exfil"
-EXPECTED_NAME = "grading-20261125T041233Z-case-insider-dns-tunnel-exfil.jsonl"
 
 
 # PRIVATE FUNCTIONS
@@ -74,43 +71,6 @@ class JsonlRecordTest(unittest.TestCase):
         self.assertIn("\n", error)
 
 
-class CaseSlugTest(unittest.TestCase):
-    """Tests for case_slug."""
-
-    def test_takes_the_directory_name(self) -> None:
-        """The slug is the answers directory's own name."""
-        self.assertEqual(log.case_slug(ANSWERS_DIR), SLUG)
-
-    def test_ignores_a_trailing_separator(self) -> None:
-        """A trailing slash doesn't produce an empty slug."""
-        self.assertEqual(log.case_slug(ANSWERS_DIR + "/"), SLUG)
-
-    def test_rejects_a_path_traversal(self) -> None:
-        """A name that isn't filename-safe falls back, never builds a path."""
-        self.assertEqual(log.case_slug("/cases/.."), log.SLUG_UNKNOWN)
-
-    def test_rejects_an_empty_name(self) -> None:
-        """An empty directory name falls back."""
-        self.assertEqual(log.case_slug(""), log.SLUG_UNKNOWN)
-
-    def test_rejects_a_name_with_a_space(self) -> None:
-        """A space is not allowed in a slug."""
-        self.assertEqual(log.case_slug("/cases/my case"), log.SLUG_UNKNOWN)
-
-
-class RunLogNameTest(unittest.TestCase):
-    """Tests for run_log_name."""
-
-    def test_filename_format(self) -> None:
-        """The name is grading-{utc time}-{slug}.jsonl."""
-        self.assertEqual(log.run_log_name(ANSWERS_DIR, STARTED_AT), EXPECTED_NAME)
-
-    def test_converts_to_utc(self) -> None:
-        """A non-UTC start time is named by its UTC equivalent."""
-        local = STARTED_AT.astimezone(timezone.max)
-        self.assertEqual(log.run_log_name(ANSWERS_DIR, local), EXPECTED_NAME)
-
-
 class OpenRunLogTest(unittest.TestCase):
     """Tests for open_run_log."""
 
@@ -122,33 +82,37 @@ class OpenRunLogTest(unittest.TestCase):
                 handler.close()
 
     def test_creates_the_file_and_logs_json_to_it(self) -> None:
-        """The log file is created, and a record written after it parses."""
-        import tempfile
+        """The judge log is created in the run directory, and a record written
+        after it parses.
+        """
         with tempfile.TemporaryDirectory() as tmp:
-            logs_dir = Path(tmp) / "logs"
-            path = log.open_run_log(ANSWERS_DIR, STARTED_AT, logs_dir)
-            self.assertEqual(path, logs_dir / EXPECTED_NAME)
+            path = log.open_run_log(Path(tmp))
+            self.assertEqual(path, Path(tmp) / log.JUDGE_LOG_FILENAME)
             logging.getLogger(LOGGER_NAME).error("cannot read input file %s", "x.md")
             lines = path.read_text(encoding="utf-8").strip().splitlines()
             self.assertTrue(all(json.loads(line) for line in lines))
             self.assertEqual(json.loads(lines[-1])[log.FIELD_MESSAGE], "cannot read input file x.md")
 
-    def test_an_unknown_case_log_says_why_inside_itself(self) -> None:
-        """A log named unknown-case records the fallback in the file, not only
-        on the console: the console is gone by the time anyone reads the file.
+    def test_the_log_names_itself_inside_itself(self) -> None:
+        """The file records its own path, so a log found on its own says where
+        it came from. At INFO, the level main() sets before anything logs.
         """
-        import tempfile
-        with tempfile.TemporaryDirectory() as tmp:
-            path = log.open_run_log("/cases/bad name", STARTED_AT, Path(tmp) / "logs")
-            messages = [json.loads(line)[log.FIELD_MESSAGE]
-                        for line in path.read_text(encoding="utf-8").strip().splitlines()]
-            self.assertTrue(any(log.SLUG_UNKNOWN in message for message in messages))
+        root = logging.getLogger()
+        previous = root.level
+        root.setLevel(logging.INFO)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = log.open_run_log(Path(tmp))
+                messages = [json.loads(line)[log.FIELD_MESSAGE]
+                            for line in path.read_text(encoding="utf-8").strip().splitlines()]
+                self.assertTrue(any(str(path) in message for message in messages))
+        finally:
+            root.setLevel(previous)
 
-    def test_returns_the_error_when_the_directory_cannot_be_made(self) -> None:
-        """A logs directory that can't exist returns the OSError."""
-        import tempfile
-        with tempfile.NamedTemporaryFile() as blocker:
-            result = log.open_run_log(ANSWERS_DIR, STARTED_AT, Path(blocker.name) / "logs")
+    def test_returns_the_error_when_the_file_cannot_be_opened(self) -> None:
+        """A run directory that doesn't exist returns the OSError."""
+        with tempfile.TemporaryDirectory() as tmp:
+            result = log.open_run_log(Path(tmp) / "missing")
             self.assertIsInstance(result, Exception)
 
 

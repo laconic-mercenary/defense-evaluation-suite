@@ -23,6 +23,12 @@ ARG_LANG_FLAG = "--lang"
 ARG_LANG = "lang"
 ARG_LOG_LEVEL_FLAG = "--log-level"
 ARG_LOG_LEVEL = "log_level"
+ARG_JUDGE_K_FLAG = "--judge-k"
+ARG_JUDGE_K_SHORT = "-k"
+ARG_JUDGE_K = "judge_k"
+ARG_JUDGE_TEMPERATURE_FLAG = "--judge-temperature"
+ARG_JUDGE_TEMPERATURE_SHORT = "-t"
+ARG_JUDGE_TEMPERATURE = "judge_temperature"
 LOG_LEVELS = ("debug", "info", "warning", "error")
 DEFAULT_LOG_LEVEL = "info"
 
@@ -36,6 +42,10 @@ class Args:
     answers_dir: str
     lang: str
     log_level: str
+    # None means "use the environment", so .env still decides unless the
+    # command line says otherwise. config validates whichever is used.
+    judge_k: int | None
+    judge_temperature: float | None
 
 
 @dataclass(frozen=True)
@@ -91,6 +101,8 @@ def parse_args(argv: list[str]) -> Args:
         answers_dir=getattr(namespace, ARG_ANSWERS_DIR),
         lang=getattr(namespace, ARG_LANG),
         log_level=getattr(namespace, ARG_LOG_LEVEL),
+        judge_k=getattr(namespace, ARG_JUDGE_K),
+        judge_temperature=getattr(namespace, ARG_JUDGE_TEMPERATURE),
     )
     return args
 
@@ -262,7 +274,31 @@ def _build_parser(lang: str) -> argparse.ArgumentParser:
         default=DEFAULT_LOG_LEVEL,
         help=iso.get_string(lang, iso.MSG_ARG_LOG_LEVEL_HELP),
     )
+    _add_judge_overrides(parser, lang)
     return parser
+
+
+def _add_judge_overrides(parser: argparse.ArgumentParser, lang: str) -> None:
+    """Add the --judge-k and --judge-temperature options.
+
+    Both default to None, meaning the environment decides. config.load_config
+    validates whichever value it ends up using, so a bad one from the command
+    line fails exactly as a bad one in .env does.
+    """
+    parser.add_argument(
+        ARG_JUDGE_K_SHORT, ARG_JUDGE_K_FLAG,
+        dest=ARG_JUDGE_K,
+        type=int,
+        default=None,
+        help=iso.get_string(lang, iso.MSG_ARG_JUDGE_K_HELP),
+    )
+    parser.add_argument(
+        ARG_JUDGE_TEMPERATURE_SHORT, ARG_JUDGE_TEMPERATURE_FLAG,
+        dest=ARG_JUDGE_TEMPERATURE,
+        type=float,
+        default=None,
+        help=iso.get_string(lang, iso.MSG_ARG_JUDGE_TEMPERATURE_HELP),
+    )
 
 
 def _add_lang_argument(parser: argparse.ArgumentParser, lang: str) -> None:
