@@ -2,6 +2,7 @@
 """Tests for report.py."""
 
 import db
+import metrics
 import report
 import unittest
 
@@ -10,45 +11,37 @@ SESSION_ID = "session-1"
 
 
 # PRIVATE FUNCTIONS
-def _session_row(ended_at: float | None) -> db.SessionRow:
-    """Return a SessionRow with every count set to a distinct, checkable value."""
-    return db.SessionRow(
-        id=SESSION_ID, started_at=100.0, ended_at=ended_at, message_count=3, tool_call_count=1,
-        input_tokens=10, output_tokens=20, cache_read_tokens=1, cache_write_tokens=2, reasoning_tokens=3,
-        api_call_count=2, estimated_cost_usd=0.01, actual_cost_usd=0.02, model="test-model", cwd="/case",
-    )
-
-
 def _message_row(
-    message_id: int, role: str, timestamp: float, content: str = "", tool_calls: str | None = None
+    message_id: int, role: str, timestamp: float, content: str = "",
+    tool_calls: str | None = None, display_kind: str | None = None,
 ) -> db.MessageRow:
     """Return a MessageRow with only the fields a given test cares about set."""
     return db.MessageRow(
         id=message_id, role=role, content=content, tool_calls=tool_calls, tool_name=None,
-        tool_call_id=None, timestamp=timestamp, finish_reason=None,
+        tool_call_id=None, timestamp=timestamp, finish_reason=None, display_kind=display_kind,
+        display_metadata=None, display_order=message_id, active=1, compacted=0, token_count=None,
     )
 
 
+def _metrics() -> metrics.Metrics:
+    """Return a Metrics with every section empty: report.py only carries it."""
+    session = db.SessionRow(
+        id=SESSION_ID, started_at=100.0, ended_at=200.0, end_reason="agent_close", message_count=0,
+        tool_call_count=0, input_tokens=0, output_tokens=0, cache_read_tokens=0,
+        cache_write_tokens=0, reasoning_tokens=0, api_call_count=0, estimated_cost_usd=None,
+        actual_cost_usd=None, model="test-model", model_config=None, system_prompt_hash=None,
+        tool_names=None, parent_session_id=None, rewind_count=0, compression_fallback_streak=0,
+        compression_ineffective_count=0, compression_overload_streak=0,
+        compression_failure_error=None, prompt_cache_clock=None, profile_name="default",
+        source="local", created_source="tui", cwd="/case", git_branch=None, git_repo_root=None,
+    )
+    return metrics.build_metrics(metrics.Telemetry(
+        session=session, messages=(), usage=(), admissions=(), lineage_session_ids=(SESSION_ID,),
+        archived_message_count=0, system_prompt=None, tool_pin_blob=None,
+    ))
+
+
 # TYPES
-class BuildSummaryTest(unittest.TestCase):
-    """Tests for build_summary."""
-
-    def test_fields_carry_through(self) -> None:
-        """Every session-level field maps straight into the summary."""
-        summary = report.build_summary(_session_row(ended_at=200.0))
-        self.assertEqual(summary.session_id, SESSION_ID)
-        self.assertEqual(summary.input_tokens, 10)
-        self.assertEqual(summary.output_tokens, 20)
-        self.assertEqual(summary.tool_call_count, 1)
-        self.assertEqual(summary.message_count, 3)
-        self.assertEqual(summary.duration_seconds, 100.0)
-
-    def test_duration_none_when_not_ended(self) -> None:
-        """A session with no ended_at reports no duration, not a wrong number."""
-        summary = report.build_summary(_session_row(ended_at=None))
-        self.assertIsNone(summary.duration_seconds)
-
-
 class IsToolCallTest(unittest.TestCase):
     """Tests for _is_tool_call."""
 
@@ -90,15 +83,27 @@ class BuildMessageRowsTest(unittest.TestCase):
         self.assertEqual(rows[0].type, "user")
         self.assertEqual(rows[0].content, "hello")
 
+    def test_display_kind_is_reported(self) -> None:
+        """A Hermes-authored boundary is stored with role assistant, so the
+        display kind has to travel with it or it reads as the model's words.
+        """
+        boundary = _message_row(1, "assistant", 100.0, content="not processed", display_kind="failed_turn")
+        self.assertEqual(report.build_message_rows((boundary,))[0].display_kind, "failed_turn")
+
 
 class BuildReportTest(unittest.TestCase):
     """Tests for build_report."""
 
-    def test_combines_summary_and_messages(self) -> None:
-        """The report carries both the session summary and every message row."""
+    def test_metrics_only_by_default(self) -> None:
+        """With no transcript asked for, the report carries no messages at all."""
+        built = report.build_report(_metrics(), None)
+        self.assertEqual(built.metrics.session_id, SESSION_ID)
+        self.assertIsNone(built.messages)
+
+    def test_transcript_included_when_given(self) -> None:
+        """Messages are reported only when they were passed in."""
         messages = (_message_row(1, "user", 100.0), _message_row(2, "assistant", 105.0))
-        built = report.build_report(_session_row(ended_at=200.0), messages)
-        self.assertEqual(built.summary.session_id, SESSION_ID)
+        built = report.build_report(_metrics(), messages)
         self.assertEqual(len(built.messages), 2)
 
 
