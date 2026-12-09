@@ -57,6 +57,9 @@ ENV_K = "JUDGE_K"
 ENV_MAX_TOKENS = "JUDGE_MAX_TOKENS"
 ENV_TEMPERATURE = "JUDGE_TEMPERATURE"
 ENV_HTTP_HEADERS = "JUDGE_HTTP_HEADERS"
+# What the error message calls an override that came from the command line.
+ARG_JUDGE_K = "--judge-k"
+ARG_JUDGE_TEMPERATURE = "--judge-temperature"
 
 
 # TYPES
@@ -75,21 +78,29 @@ class JudgeConfig:
 
 
 # PUBLIC FUNCTIONS
-def load_config() -> JudgeConfig:
+def load_config(k: int | None = None, temperature: float | None = None) -> JudgeConfig:
     """Load .env, then read and validate every setting. The HTTP headers are
     validated here, so a bad value fails at start-up, but kept out of
     JudgeConfig; only their names are logged.
+
+    k and temperature override JUDGE_K and JUDGE_TEMPERATURE when given, so
+    the command line beats the environment, which beats .env. They are the
+    two settings that distinguish one test from another rather than one
+    deployment from another: an exam run needs K=1 at temperature 0.0 and a
+    judge run needs K=3 above it, and the procedure forbids editing .env
+    part way through. Whichever value is used lands on every grade's
+    judge_config and in the run's recorded command line.
     """
-    LOGGER.debug("load_config()")
+    LOGGER.debug("load_config(k=%s, temperature=%s)", k, temperature)
     load_dotenv()
     LOGGER.info("http headers: %s", [name for name, _ in get_http_headers()])
     return JudgeConfig(
         model_name=get_model_name(),
         provider_url=get_provider_url(),
         model_version=get_model_version(),
-        k=get_k(),
+        k=get_k() if k is None else validate_k(k),
         max_tokens=get_max_tokens(),
-        temperature=get_temperature(),
+        temperature=get_temperature() if temperature is None else validate_temperature(temperature),
     )
 
 
@@ -167,8 +178,19 @@ def get_k() -> int:
     value = strings.parse_int(assert_env_var_set(ENV_K))
     if isinstance(value, Exception):
         _fatal("%s must be an integer", ENV_K)
+    return validate_k(value, ENV_K)
+
+
+def validate_k(value: int, name: str = ARG_JUDGE_K) -> int:
+    """Return value unless it's outside K_MIN to K_MAX, in which case exit.
+
+    Shared by get_k and the command-line override, so a bad value fails the
+    same way wherever it came from; name says which so the message points at
+    it.
+    """
+    LOGGER.debug("validate_k(%d, %s)", value, name)
     if not K_MIN <= value <= K_MAX:
-        _fatal("%s must be from %s to %s", ENV_K, K_MIN, K_MAX)
+        _fatal("%s must be from %s to %s", name, K_MIN, K_MAX)
     return value
 
 
@@ -196,8 +218,19 @@ def get_temperature() -> float:
     value = strings.parse_float(assert_env_var_set(ENV_TEMPERATURE))
     if isinstance(value, Exception):
         _fatal("%s must be a number", ENV_TEMPERATURE)
+    return validate_temperature(value, ENV_TEMPERATURE)
+
+
+def validate_temperature(value: float, name: str = ARG_JUDGE_TEMPERATURE) -> float:
+    """Return value unless it's NaN or outside TEMPERATURE_MIN to
+    TEMPERATURE_MAX, in which case exit.
+
+    Shared by get_temperature and the command-line override, so a bad value
+    fails the same way wherever it came from.
+    """
+    LOGGER.debug("validate_temperature(%s, %s)", value, name)
     if math.isnan(value) or not TEMPERATURE_MIN <= value <= TEMPERATURE_MAX:
-        _fatal("%s must be from %s to %s", ENV_TEMPERATURE, TEMPERATURE_MIN, TEMPERATURE_MAX)
+        _fatal("%s must be from %s to %s", name, TEMPERATURE_MIN, TEMPERATURE_MAX)
     return value
 
 

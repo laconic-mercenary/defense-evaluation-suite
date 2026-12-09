@@ -2,20 +2,23 @@
 """Judge harness entry point: grade one QUESTION_ANSWERS.md against a case's rubric."""
 
 import config
-import evidence
+import grading_log
 import inputs
 import log
 import logging
 import model
+import model_log
 import prompts
 import reply
 import report
 import rubric
+import run_dir
 import secrets
 import sys
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 
 # CONSTS
 LOGGER = logging.getLogger(__name__)
@@ -24,6 +27,8 @@ FIRST_REPEAT = 1
 RUN_ID_TIME_FORMAT = "%Y%m%dT%H%M%SZ"
 RUN_ID_FORMAT = "{time}-{suffix}"
 RUN_ID_SUFFIX_BYTES = 3
+METADATA_TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+PROGRAM_NAME = "main.py"
 
 
 # TYPES
@@ -75,18 +80,14 @@ def run(argv: list[str]) -> None | Exception:
     args = inputs.parse_args(argv)
     logging.getLogger().setLevel(args.log_level.upper())
     started_at = datetime.now(timezone.utc)
-    run_log = log.open_run_log(args.answers_dir, started_at)
-    if isinstance(run_log, Exception):
-        LOGGER.error("cannot grade: the run log couldn't be opened")
-        return run_log
-    LOGGER.info("answer file: %s | answers directory: %s | language: %s", args.answer_file, args.answers_dir, args.lang)
-    judge_config = config.load_config()
-    LOGGER.info("config: %s", judge_config)
-    context = _prepare(args, judge_config)
+    run_id = _new_run_id(started_at)
+    directory = _start_run_dir(args.answers_dir, started_at)
+    if isinstance(directory, Exception):
+        return directory
+    context = _load(args)
     if isinstance(context, Exception):
-        LOGGER.error("cannot grade: the run couldn't be prepared")
         return context
-    session = _start_session(context, args.answers_dir, started_at)
+    session = _start_session(context, directory, _metadata(run_id, started_at, argv, args, context))
     if isinstance(session, Exception):
         LOGGER.error("cannot grade: the session couldn't start")
         return session
@@ -114,13 +115,72 @@ def _prepare(args: inputs.Args, judge_config: config.JudgeConfig) -> RunContext 
     return RunContext(judge_config=judge_config, templates=templates, run_files=run_files, entries=entries)
 
 
-def _start_session(context: RunContext, answers_dir: str, started_at: datetime) -> Session | Exception:
-    """Create the run's markers, render the system message, open the evidence
-    log and fix the run's ID, or return the first error.
+def _start_run_dir(answers_dir: str, started_at: datetime) -> Path | Exception:
+    """Create this run's directory, attach its judge log, and return the
+    directory, or the error.
 
-    answers_dir and started_at are the ones the grading log was named for, so
-    the evidence log pairs with it and a grade's run_id carries the same
-    timestamp as both files.
+    First thing a run does, so everything after it is recorded in the file
+    as well as on the console. An existing directory is an error, not a
+    reuse: see run_dir.create.
+    """
+    LOGGER.debug("_start_run_dir(%s)", answers_dir)
+    directory = run_dir.create(answers_dir, started_at)
+    if isinstance(directory, Exception):
+        LOGGER.error("cannot grade: the run directory couldn't be created")
+        return directory
+    opened = log.open_run_log(directory)
+    if isinstance(opened, Exception):
+        LOGGER.error("cannot grade: the judge log couldn't be opened")
+        return opened
+    if run_dir.case_slug(answers_dir) == run_dir.SLUG_UNKNOWN:
+        LOGGER.warning(
+            "the answers directory name %r is not a usable case slug, so this run is named %r",
+            Path(answers_dir).name, run_dir.SLUG_UNKNOWN)
+    return directory
+
+
+def _load(args: inputs.Args) -> RunContext | Exception:
+    """Load the judge configuration and everything the run reads, or the error.
+
+    Runs after the judge log is attached, so a configuration or input error
+    is in the file and not only on the console.
+    """
+    LOGGER.debug("_load()")
+    LOGGER.info(
+        "answer file: %s | answers directory: %s | language: %s",
+        args.answer_file, args.answers_dir, args.lang)
+    judge_config = config.load_config(args.judge_k, args.judge_temperature)
+    LOGGER.info("config: %s", judge_config)
+    context = _prepare(args, judge_config)
+    if isinstance(context, Exception):
+        LOGGER.error("cannot grade: the run couldn't be prepared")
+    return context
+
+
+def _metadata(
+    run_id: str, started_at: datetime, argv: list[str], args: inputs.Args, context: RunContext
+) -> run_dir.RunMetadata:
+    """Return the run's metadata: how it was invoked, and what it expected to grade."""
+    LOGGER.debug("_metadata(%s)", run_id)
+    return run_dir.RunMetadata(
+        run_id=run_id,
+        executed_at=started_at.astimezone(timezone.utc).strftime(METADATA_TIME_FORMAT),
+        command=(PROGRAM_NAME, *argv),
+        answer_file=args.answer_file,
+        answers_dir=args.answers_dir,
+        rubric_entries=len(context.entries),
+        rubric_total_points=sum(entry.points for entry in context.entries),
+    )
+
+
+def _start_session(
+    context: RunContext, directory: Path, metadata: run_dir.RunMetadata
+) -> Session | Exception:
+    """Create the run's markers, render the system message, write the run's
+    files and open its output logs, or return the first error.
+
+    Everything that can fail without calling the model happens here, so a
+    run that cannot record its results fails before spending anything.
     """
     markers = prompts.create_markers(context.run_files.answer.text)
     if isinstance(markers, Exception):
@@ -130,14 +190,33 @@ def _start_session(context: RunContext, answers_dir: str, started_at: datetime) 
     if isinstance(system_message, Exception):
         LOGGER.error("cannot start the session: the system message didn't render")
         return system_message
-    opened = evidence.open_evidence_log(answers_dir, started_at)
-    if isinstance(opened, Exception):
-        LOGGER.error("cannot start the session: the evidence log didn't open")
-        return opened
+    written = _write_run_files(context, directory, metadata)
+    if isinstance(written, Exception):
+        return written
     run_info = report.build_run_info(
-        _new_run_id(started_at), context.judge_config, context.templates, context.run_files)
+        metadata.run_id, context.judge_config, context.templates, context.run_files)
     LOGGER.info("run id: %s", run_info.run_id)
     return Session(context=context, markers=markers, system_message=system_message, run_info=run_info)
+
+
+def _write_run_files(
+    context: RunContext, directory: Path, metadata: run_dir.RunMetadata
+) -> None | Exception:
+    """Write run.json, copy the graded answer file, and open the model and
+    grading logs, or return the first error.
+    """
+    LOGGER.debug("_write_run_files(%s)", directory)
+    for write in (
+        lambda: run_dir.write_metadata(directory, metadata),
+        lambda: run_dir.write_answer_copy(directory, context.run_files.answer.text),
+        lambda: model_log.open_log(directory),
+        lambda: grading_log.open_log(directory),
+    ):
+        result = write()
+        if isinstance(result, Exception):
+            LOGGER.error("cannot start the session: the run's files couldn't be written")
+            return result
+    return None
 
 
 def _grade_entries(session: Session) -> None | Exception:
@@ -194,7 +273,7 @@ def _log_grade(record: report.GradeRecord) -> None:
 
 def _ask_model(session: Session, entry: rubric.RubricEntry, repeat: int) -> str | Exception:
     """Render entry's user message, call the model, and record the call in
-    the evidence log, failed or not. Returns the raw reply, or the error.
+    the model log, failed or not. Returns the raw reply, or the error.
     """
     context = session.context
     user_message = prompts.render_user(context.templates.user, session.markers, context.run_files, entry)
@@ -202,7 +281,7 @@ def _ask_model(session: Session, entry: rubric.RubricEntry, repeat: int) -> str 
         return user_message
     raw = model.call_model(context.judge_config, session.system_message, user_message)
     failed = isinstance(raw, Exception)
-    evidence.record_call(evidence.CallRecord(
+    model_log.record_call(model_log.CallRecord(
         run_id=session.run_info.run_id, answer_file=context.run_files.answer.path,
         question=entry.number, repeat=repeat,
         system_message=session.system_message, user_message=user_message,
