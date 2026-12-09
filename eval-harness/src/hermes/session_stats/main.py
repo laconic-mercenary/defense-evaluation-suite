@@ -1,9 +1,13 @@
 # (C) %COMPANY%
-"""session_stats entry point: read session telemetry from a Hermes state.db."""
+"""session_stats entry point: read one session's non-functional metrics
+from a Hermes state.db.
+"""
 
+import collect
 import db
 import inputs
 import logging
+import metrics
 import report
 import resolve
 import sys
@@ -30,7 +34,7 @@ def main() -> None:
 
 
 def run(argv: list[str]) -> None | Exception:
-    """Resolve one session from argv and print its report, or return the
+    """Resolve one session from argv and print its metrics, or return the
     first error.
     """
     LOGGER.debug("run()")
@@ -50,20 +54,29 @@ def run(argv: list[str]) -> None | Exception:
 
 # PRIVATE FUNCTIONS
 def _report_session(conn, args: inputs.Args) -> None | Exception:
-    """Resolve args to one session, load its messages and print the report,
-    or return the first error.
+    """Resolve args to one session, compute its metrics and print the
+    report, or return the first error.
     """
     session = resolve.resolve_session(conn, args)
     if isinstance(session, Exception):
         LOGGER.error("cannot report: the session couldn't be resolved")
         return session
-    messages = db.query_messages(conn, session.id)
-    if isinstance(messages, Exception):
-        LOGGER.error("cannot report: the messages couldn't be loaded")
-        return messages
-    report.emit(report.build_report(session, messages))
-    LOGGER.info("reported session %s: %d messages", session.id, len(messages))
+    telemetry = collect.collect_telemetry(conn, session)
+    if isinstance(telemetry, Exception):
+        LOGGER.error("cannot report: the session's rows couldn't be read")
+        return telemetry
+    _emit(telemetry, args)
     return None
+
+
+def _emit(telemetry: metrics.Telemetry, args: inputs.Args) -> None:
+    """Print telemetry's metrics, with the transcript only if it was asked for."""
+    messages = telemetry.messages if args.transcript else None
+    report.emit(report.build_report(metrics.build_metrics(telemetry), messages))
+    LOGGER.info(
+        "reported session %s: %d messages, transcript %s",
+        telemetry.session.id, len(telemetry.messages), "included" if args.transcript else "omitted",
+    )
 
 
 # INLINE RUN

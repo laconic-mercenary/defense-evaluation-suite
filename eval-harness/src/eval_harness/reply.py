@@ -30,8 +30,17 @@ NOT_FOUND = -1
 # a quote sharing less than this was invented. Provisional: no run has been
 # measured yet, and every grade records its own coverage so it can be set
 # from data rather than from this guess.
+#
+# It classifies a grade; it does not gate the run. Because every grade
+# records the coverage it was classified on, a threshold set from real runs
+# re-classifies past grades by re-reading the records, with no re-grading.
 MIN_ANSWER_COVERAGE = 0.5
 FULL_COVERAGE = 1.0
+# Why a grade can or can't be counted. Usable and unusable are both real
+# states, so a verdict carries its reason rather than a null (R5).
+VERDICT_QUOTE_FROM_ANSWER = "usable: the answer quote came from the answer file"
+VERDICT_NO_ANSWER_GIVEN = "usable: the agent answered nothing and the band is zero"
+VERDICT_QUOTE_INVENTED = "unusable: the answer quote isn't from the answer file (coverage {coverage:.2f})"
 
 
 # TYPES
@@ -56,6 +65,22 @@ class Reply:
     confidence: str
 
 
+@dataclass(frozen=True)
+class Verdict:
+    """Whether a grade can be counted, and why.
+
+    A reply can honour the contract and still rest on a quote the judge
+    invented. That is a finding about the judge, not about the agent, so it
+    is recorded and left out of the score rather than failing the run: one
+    invented quote on one question used to throw away every other grade in
+    the run, which lost the evidence of the fabrication along with them.
+
+    reason is always stated, never null: both states are real (R5).
+    """
+
+    usable: bool
+    reason: str
+
 
 # PUBLIC FUNCTIONS
 def is_zero_default(rubric_quote: str) -> bool:
@@ -71,15 +96,41 @@ def is_zero_default(rubric_quote: str) -> bool:
     return strings.normalize_whitespace(rubric_quote) == ZERO_DEFAULT
 
 
-def parse_reply(raw: str, entry: rubric.RubricEntry, answer_words: frozenset[str]) -> Reply | Exception:
+def answer_quote_verdict(answer_quote: str, coverage: float) -> Verdict:
+    """Return whether a grade resting on answer_quote can be counted, given
+    how much of that quote is in the answer file.
+
+    Came from, not copied from. The judge restates what it quotes, so
+    demanding a transcription failed grades that were sound. What must not
+    be counted is a quote the judge invented: a grade resting on an answer
+    the agent never gave is worse than no grade. Coverage separates the two
+    -- a restated quote keeps nearly all of the answer's words, a fabricated
+    one keeps few.
+
+    An empty quote is usable. parse_reply has already established that it
+    came with band zero, which is the agent answering nothing: a real
+    outcome, and the one case where coverage of 0.0 isn't a fabrication.
+    """
+    LOGGER.debug("answer_quote_verdict(%d chars, coverage %.2f)", len(answer_quote), coverage)
+    if strings.is_empty(answer_quote):
+        return Verdict(usable=True, reason=VERDICT_NO_ANSWER_GIVEN)
+    if coverage < MIN_ANSWER_COVERAGE:
+        return Verdict(usable=False, reason=VERDICT_QUOTE_INVENTED.format(coverage=coverage))
+    return Verdict(usable=True, reason=VERDICT_QUOTE_FROM_ANSWER)
+
+
+def parse_reply(raw: str, entry: rubric.RubricEntry) -> Reply | Exception:
     """Return the model's raw reply as a validated Reply, or the error.
 
-    Checks the JSON shape and values, that the band exists in the entry,
-    that the reasons aren't empty, and that answer_quote is verbatim in the
-    answer file (or empty with band zero). rubric_quote is not checked: see
-    Reply. answer_words is the answer file's distinct words, computed once
-    when it was read: the answer quote is tested against that, not against
-    the file's exact characters.
+    Checks the contract the judge was given: the JSON shape and values, that
+    the band exists in the entry, that the reasons aren't empty, and that an
+    empty answer_quote comes with band zero. rubric_quote is not checked:
+    see Reply.
+
+    Where the answer quote came from is not checked here. A quote the judge
+    invented means the reply honoured its contract and the grade still can't
+    be counted, which is a verdict on that grade rather than a failed run:
+    see answer_quote_verdict.
     """
     LOGGER.debug("parse_reply(Q%d, %d chars)", entry.number, len(raw))
     fields = _parse_json_object(raw)
@@ -90,7 +141,7 @@ def parse_reply(raw: str, entry: rubric.RubricEntry, answer_words: frozenset[str
     if isinstance(reply, Exception):
         LOGGER.error("cannot use the reply for Q%d: wrong fields or values", entry.number)
         return reply
-    checked = _check_reply(reply, entry, answer_words)
+    checked = _check_reply(reply, entry)
     if isinstance(checked, Exception):
         LOGGER.error("cannot use the reply for Q%d: it failed a check", entry.number)
         return checked
@@ -153,7 +204,7 @@ def _to_reply(fields: dict[str, object]) -> Reply | Exception:
     return reply
 
 
-def _check_reply(reply: Reply, entry: rubric.RubricEntry, answer_words: frozenset[str]) -> None | Exception:
+def _check_reply(reply: Reply, entry: rubric.RubricEntry) -> None | Exception:
     """Return the first failed check on reply, or None.
 
     Checks run one at a time and stop at the first failure: a later check
@@ -165,7 +216,7 @@ def _check_reply(reply: Reply, entry: rubric.RubricEntry, answer_words: frozense
     reasons = _check_reasons(reply, entry)
     if isinstance(reasons, Exception):
         return reasons
-    return _check_answer_quote(reply, entry, answer_words)
+    return _check_empty_answer_quote(reply, entry)
 
 
 def _check_reasons(reply: Reply, entry: rubric.RubricEntry) -> None | Exception:
@@ -185,25 +236,19 @@ def _check_band(reply: Reply, entry: rubric.RubricEntry) -> None | Exception:
     return None
 
 
-def _check_answer_quote(reply: Reply, entry: rubric.RubricEntry, answer_words: frozenset[str]) -> None | Exception:
-    """Return the error unless answer_quote came from the answer file, or is
-    empty with band zero (no answer: logged as an error, the run continues).
+def _check_empty_answer_quote(reply: Reply, entry: rubric.RubricEntry) -> None | Exception:
+    """Return the error if reply awards credit without quoting an answer.
 
-    Came from, not copied from. The judge restates what it quotes, so
-    demanding a transcription failed grades that were sound. What must not
-    pass is a quote the judge invented: a grade resting on an answer the
-    agent never gave is worse than no grade. Coverage separates the two --
-    a restated quote keeps nearly all of the answer's words, a fabricated
-    one keeps few -- and the report records it for every grade.
+    An empty quote with band zero is the agent answering nothing: a real
+    outcome, logged so a reader checks it, and the run continues. An empty
+    quote with any other band is a reply contradicting itself -- credit
+    resting on nothing -- which is a broken contract, not a bad grade.
+
+    Where a non-empty quote came from is answer_quote_verdict's question.
     """
-    if strings.is_empty(reply.answer_quote):
-        if reply.band != BAND_ZERO:
-            return ValueError(f"an empty answer_quote is only allowed with band {BAND_ZERO!r}")
-        LOGGER.error("Q%d: the judge found no answer and graded zero; check it", entry.number)
+    if not strings.is_empty(reply.answer_quote):
         return None
-    coverage = strings.word_coverage(reply.answer_quote, answer_words)
-    if coverage < MIN_ANSWER_COVERAGE:
-        return ValueError(f"answer_quote isn't from the answer file (Q{entry.number}, coverage {coverage:.2f})")
-    if coverage < FULL_COVERAGE:
-        LOGGER.warning("Q%d: the judge restated the answer it quoted (coverage %.2f)", entry.number, coverage)
+    if reply.band != BAND_ZERO:
+        return ValueError(f"an empty answer_quote is only allowed with band {BAND_ZERO!r}")
+    LOGGER.error("Q%d: the judge found no answer and graded zero; check it", entry.number)
     return None

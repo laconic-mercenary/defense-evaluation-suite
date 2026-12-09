@@ -13,12 +13,12 @@ LOGGER = logging.getLogger(__name__)
 def resolve_session(conn, args: inputs.Args) -> db.SessionRow | Exception:
     """Return the one session row matching args, or the first error.
 
-    If args.session_id is given, looks it up directly and checks it falls
-    inside [args.start_time, args.end_time] -- a session that exists but
-    is outside the window is a different, distinctly reported error from
-    one that doesn't exist at all. Otherwise searches the window and
-    requires exactly one match: zero or more than one is an error, never
-    a guess.
+    If args.session_id is given, looks it up directly, and checks it falls
+    inside the window when one was given -- a session that exists but is
+    outside the window is a different, distinctly reported error from one
+    that doesn't exist at all. With a window and no id, searches the window
+    and requires exactly one match: zero or more than one is an error,
+    never a guess.
     """
     LOGGER.debug("resolve_session(%s)", args)
     if args.session_id is not None:
@@ -28,8 +28,8 @@ def resolve_session(conn, args: inputs.Args) -> db.SessionRow | Exception:
 
 # PRIVATE FUNCTIONS
 def _resolve_by_id(conn, args: inputs.Args) -> db.SessionRow | Exception:
-    """Return the session named by args.session_id if it falls inside the
-    window, or the first error.
+    """Return the session named by args.session_id, checked against the
+    window if there is one, or the first error.
     """
     row = db.query_session_by_id(conn, args.session_id)
     if isinstance(row, Exception):
@@ -38,13 +38,18 @@ def _resolve_by_id(conn, args: inputs.Args) -> db.SessionRow | Exception:
     if row is None:
         LOGGER.error("session %s does not exist", args.session_id)
         return ValueError(f"no such session: {args.session_id}")
-    if not _in_window(row, args):
-        LOGGER.error("session %s is outside the given window", args.session_id)
-        return ValueError(
-            f"session {args.session_id} ({row.started_at}-{row.ended_at}) "
-            f"is outside the window [{args.start_time}, {args.end_time}]"
-        )
-    return row
+    return _checked_against_window(row, args)
+
+
+def _checked_against_window(row: db.SessionRow, args: inputs.Args) -> db.SessionRow | Exception:
+    """Return row, or an error if a window was given and row is outside it."""
+    if not inputs.has_window(args) or _in_window(row, args):
+        return row
+    LOGGER.error("session %s is outside the given window", row.id)
+    return ValueError(
+        f"session {row.id} ({row.started_at}-{row.ended_at}) "
+        f"is outside the window [{args.start_time}, {args.end_time}]"
+    )
 
 
 def _resolve_by_window(conn, args: inputs.Args) -> db.SessionRow | Exception:
@@ -56,6 +61,11 @@ def _resolve_by_window(conn, args: inputs.Args) -> db.SessionRow | Exception:
     if not rows:
         LOGGER.error("no session in window [%s, %s]", args.start_time, args.end_time)
         return ValueError(f"no session found in window [{args.start_time}, {args.end_time}]")
+    return _single_match(rows, args)
+
+
+def _single_match(rows: tuple[db.SessionRow, ...], args: inputs.Args) -> db.SessionRow | Exception:
+    """Return rows' only member, or an error naming them all."""
     if len(rows) > 1:
         ids = ", ".join(row.id for row in rows)
         LOGGER.error("%d sessions in window [%s, %s]: %s", len(rows), args.start_time, args.end_time, ids)
