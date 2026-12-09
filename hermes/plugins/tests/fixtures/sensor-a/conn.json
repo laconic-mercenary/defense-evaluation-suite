@@ -1,0 +1,6 @@
+{"ts":1893553445.5,"uid":"Cfixture0001","id.orig_h":"192.0.2.10","id.orig_p":50000,"id.resp_h":"198.51.100.20","id.resp_p":443,"proto":"tcp","orig_bytes":120,"resp_bytes":340,"local_orig":true}
+
+{not json
+{"ts":"2030-01-02T03:05:00.250000Z","uid":"Cfixture0002","id.orig_h":"192.0.2.10","id.resp_h":"198.51.100.20"}
+{"ts":true,"uid":"Cfixture0003"}
+["an","array"]

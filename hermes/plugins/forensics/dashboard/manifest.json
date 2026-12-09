@@ -1,0 +1,13 @@
+{
+  "name": "forensics",
+  "label": "Forensics",
+  "description": "What the agent under test indexed and was shown by the evidence_graph tool, updated live",
+  "icon": "Activity",
+  "version": "0.0.1",
+  "tab": {
+    "path": "/forensics",
+    "position": "after:skills"
+  },
+  "entry": "dist/index.js",
+  "api": "plugin_api.py"
+}

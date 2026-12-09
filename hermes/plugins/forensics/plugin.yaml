@@ -1,0 +1,6 @@
+name: forensics
+version: 0.0.1
+description: "Evidence index for forensic investigations: ingest logs once, search and build timelines with exact citations."
+author: defense-evaluation-suite
+provides_tools:
+  - evidence_graph
